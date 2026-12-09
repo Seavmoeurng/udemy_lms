@@ -1,0 +1,32 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --udemy-purple: #A435F0;
+  --udemy-purple-deep: #8710D8;
+  --udemy-black: #1C1D1F;
+  --udemy-muted: #6A6F73;
+  --udemy-white: #FFFFFF;
+  --udemy-surface: #F7F9FA;
+  --udemy-border: #D1D7DC;
+  --udemy-rating: #B4690E;
+  --udemy-badge: #ECEB98;
+}
+
+html,
+body {
+  background-color: var(--udemy-white);
+  color: var(--udemy-black);
+  font-family: var(--font-inter), system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.udemy-container {
+  @apply mx-auto w-full max-w-[1340px] px-4 sm:px-6 lg:px-8;
+}
+
+*:focus-visible {
+  outline: 2px solid var(--udemy-purple);
+  outline-offset: 2px;
+}

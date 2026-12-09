@@ -1,0 +1,390 @@
+networks:
+  udemy_net:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  rabbitmq_data:
+  minio_data:
+
+services:
+  # ===========================================================================
+  # Infrastructure Services
+  # ===========================================================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: udemy-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-udemy_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-udemy_secret_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init-dbs.sql:/docker-entrypoint-initdb.d/01-init-dbs.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-udemy_admin} -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - udemy_net
+
+  redis:
+    image: redis:7-alpine
+    container_name: udemy-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-redis_secret_pass}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-redis_secret_pass}
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - udemy_net
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: udemy-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-udemy_mq}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-udemy_mq_pass}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_VHOST:-/}
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    networks:
+      - udemy_net
+
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: udemy-minio
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "/bin/bash",
+          "-c",
+          "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /minio/health/live HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && IFS= read -r status <&3 && case \"$$status\" in *'200 OK'*) exit 0;; *) exit 1;; esac",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - udemy_net
+
+  minio-init:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: udemy-minio-init
+    restart: "no"
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      MINIO_BUCKET_RAW_VIDEOS: ${MINIO_BUCKET_RAW_VIDEOS:-raw-videos}
+      MINIO_BUCKET_HLS_STREAMS: ${MINIO_BUCKET_HLS_STREAMS:-hls-streams}
+      MINIO_BUCKET_THUMBNAILS: ${MINIO_BUCKET_THUMBNAILS:-thumbnails}
+      MINIO_BUCKET_CERTIFICATES: ${MINIO_BUCKET_CERTIFICATES:-certificates}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mc --config-dir /tmp/mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
+        mc --config-dir /tmp/mc mb --ignore-existing "local/$${MINIO_BUCKET_RAW_VIDEOS}"
+        mc --config-dir /tmp/mc mb --ignore-existing "local/$${MINIO_BUCKET_HLS_STREAMS}"
+        mc --config-dir /tmp/mc mb --ignore-existing "local/$${MINIO_BUCKET_THUMBNAILS}"
+        mc --config-dir /tmp/mc mb --ignore-existing "local/$${MINIO_BUCKET_CERTIFICATES}"
+        mc --config-dir /tmp/mc anonymous set none "local/$${MINIO_BUCKET_RAW_VIDEOS}"
+        mc --config-dir /tmp/mc anonymous set none "local/$${MINIO_BUCKET_HLS_STREAMS}"
+        mc --config-dir /tmp/mc anonymous set download "local/$${MINIO_BUCKET_THUMBNAILS}"
+        mc --config-dir /tmp/mc anonymous set none "local/$${MINIO_BUCKET_CERTIFICATES}"
+        echo "MinIO buckets initialized successfully."
+    networks:
+      - udemy_net
+
+  # ===========================================================================
+  # Application Microservices
+  # ===========================================================================
+  identity-service:
+    build:
+      context: ./services/identity-service
+      dockerfile: Dockerfile
+    container_name: udemy-identity-service
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      PORT: ${IDENTITY_SERVICE_PORT:-8001}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-udemy_admin}:${POSTGRES_PASSWORD:-udemy_secret_pass}@postgres:5432/${IDENTITY_DB:-identity_db}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-redis_secret_pass}@redis:6379/0
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-udemy_mq}:${RABBITMQ_PASSWORD:-udemy_mq_pass}@rabbitmq:5672/
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-dev_jwt_access_secret_change_in_prod_32chars}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-dev_jwt_refresh_secret_change_in_prod_32chars}
+      JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
+      JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-7d}
+    ports:
+      - "${IDENTITY_SERVICE_PORT:-8001}:8001"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8001/health || curl -fsS http://127.0.0.1:8001/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - udemy_net
+
+  media-worker-service:
+    build:
+      context: .
+      dockerfile: services/media-worker-service/Dockerfile
+    container_name: udemy-media-worker-service
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      GRPC_PORT: ${MEDIA_GRPC_PORT:-8005}
+      HTTP_PORT: ${MEDIA_HTTP_PORT:-8006}
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-redis_secret_pass}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-udemy_mq}:${RABBITMQ_PASSWORD:-udemy_mq_pass}@rabbitmq:5672/
+      MINIO_ENDPOINT: minio:9000
+      MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-http://localhost:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      MINIO_BUCKET_RAW_VIDEOS: ${MINIO_BUCKET_RAW_VIDEOS:-raw-videos}
+      MINIO_BUCKET_HLS_STREAMS: ${MINIO_BUCKET_HLS_STREAMS:-hls-streams}
+      MINIO_BUCKET_THUMBNAILS: ${MINIO_BUCKET_THUMBNAILS:-thumbnails}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-dev_jwt_access_secret_change_in_prod_32chars}
+    ports:
+      - "${MEDIA_GRPC_PORT:-8005}:8005"
+      - "${MEDIA_HTTP_PORT:-8006}:8006"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8006/health || curl -fsS http://127.0.0.1:8006/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - udemy_net
+
+  catalog-service:
+    build:
+      context: .
+      dockerfile: services/catalog-service/Dockerfile
+    container_name: udemy-catalog-service
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      identity-service:
+        condition: service_healthy
+      media-worker-service:
+        condition: service_healthy
+    environment:
+      PORT: ${CATALOG_SERVICE_PORT:-8002}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-udemy_admin}:${POSTGRES_PASSWORD:-udemy_secret_pass}@postgres:5432/${CATALOG_DB:-catalog_db}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-redis_secret_pass}@redis:6379/1
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-udemy_mq}:${RABBITMQ_PASSWORD:-udemy_mq_pass}@rabbitmq:5672/
+      IDENTITY_SERVICE_URL: http://identity-service:${IDENTITY_SERVICE_PORT:-8001}
+      MEDIA_GRPC_ADDR: media-worker-service:${MEDIA_GRPC_PORT:-8005}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-dev_jwt_access_secret_change_in_prod_32chars}
+    ports:
+      - "${CATALOG_SERVICE_PORT:-8002}:8002"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8002/health || curl -fsS http://127.0.0.1:8002/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - udemy_net
+
+  order-payment-service:
+    build:
+      context: ./services/order-payment-service
+      dockerfile: Dockerfile
+    container_name: udemy-order-payment-service
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      catalog-service:
+        condition: service_healthy
+    environment:
+      PORT: ${ORDER_PAYMENT_SERVICE_PORT:-8003}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-udemy_admin}:${POSTGRES_PASSWORD:-udemy_secret_pass}@postgres:5432/${ORDER_DB:-order_db}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-redis_secret_pass}@redis:6379/2
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-udemy_mq}:${RABBITMQ_PASSWORD:-udemy_mq_pass}@rabbitmq:5672/
+      CATALOG_SERVICE_URL: http://catalog-service:${CATALOG_SERVICE_PORT:-8002}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-dev_jwt_access_secret_change_in_prod_32chars}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-sk_test_placeholder_sandbox}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-whsec_placeholder_sandbox}
+      PAYMENT_SANDBOX_MODE: ${PAYMENT_SANDBOX_MODE:-true}
+      PLATFORM_FEE_PERCENT: ${PLATFORM_FEE_PERCENT:-30}
+    ports:
+      - "${ORDER_PAYMENT_SERVICE_PORT:-8003}:8003"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8003/health || curl -fsS http://127.0.0.1:8003/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - udemy_net
+
+  learning-engagement-service:
+    build:
+      context: .
+      dockerfile: services/learning-engagement-service/Dockerfile
+    container_name: udemy-learning-engagement-service
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      identity-service:
+        condition: service_healthy
+      catalog-service:
+        condition: service_healthy
+      media-worker-service:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      PORT: ${LEARNING_SERVICE_PORT:-8004}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-udemy_admin}:${POSTGRES_PASSWORD:-udemy_secret_pass}@postgres:5432/${LEARNING_DB:-learning_db}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-redis_secret_pass}@redis:6379/3
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-udemy_mq}:${RABBITMQ_PASSWORD:-udemy_mq_pass}@rabbitmq:5672/
+      CATALOG_SERVICE_URL: http://catalog-service:${CATALOG_SERVICE_PORT:-8002}
+      IDENTITY_SERVICE_URL: http://identity-service:${IDENTITY_SERVICE_PORT:-8001}
+      MEDIA_HTTP_URL: http://media-worker-service:${MEDIA_HTTP_PORT:-8006}
+      MEDIA_GRPC_ADDR: media-worker-service:${MEDIA_GRPC_PORT:-8005}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-http://localhost:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      MINIO_BUCKET_CERTIFICATES: ${MINIO_BUCKET_CERTIFICATES:-certificates}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-dev_jwt_access_secret_change_in_prod_32chars}
+    ports:
+      - "${LEARNING_SERVICE_PORT:-8004}:8004"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8004/health || curl -fsS http://127.0.0.1:8004/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - udemy_net
+
+  # ===========================================================================
+  # API Gateway & Frontend
+  # ===========================================================================
+  gateway:
+    image: nginx:1.27-alpine
+    container_name: udemy-gateway
+    restart: unless-stopped
+    depends_on:
+      identity-service:
+        condition: service_healthy
+      catalog-service:
+        condition: service_healthy
+      order-payment-service:
+        condition: service_healthy
+      learning-engagement-service:
+        condition: service_healthy
+      media-worker-service:
+        condition: service_healthy
+    ports:
+      - "${GATEWAY_PORT:-8000}:8000"
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/nginx.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - udemy_net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: udemy-frontend
+    restart: unless-stopped
+    depends_on:
+      gateway:
+        condition: service_healthy
+    environment:
+      PORT: ${FRONTEND_PORT:-3000}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
+      NEXT_PUBLIC_MINIO_URL: ${NEXT_PUBLIC_MINIO_URL:-http://localhost:9000}
+      INTERNAL_GATEWAY_URL: http://gateway:8000/api/v1
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:3000/api/health || curl -fsS http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - udemy_net

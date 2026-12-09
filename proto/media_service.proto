@@ -1,0 +1,88 @@
+syntax = "proto3";
+
+package elearning.media.v1;
+
+option go_package = "github.com/udemy-lms/media-worker-service/gen/media/v1;mediav1";
+
+// MediaService handles object storage pre-signed URLs, HLS playback signing,
+// and real-time student watch heartbeat tracking across microservices.
+service MediaService {
+  // RequestUploadUrl generates a pre-signed MinIO PUT URL for uploading raw lecture videos,
+  // course thumbnails, or downloadable lecture resources.
+  rpc RequestUploadUrl (UploadUrlRequest) returns (UploadUrlResponse);
+
+  // GetSignedStreamUrl returns a short-lived signed HLS playlist URL (or asset URL)
+  // after verifying the requestor's entitlement.
+  rpc GetSignedStreamUrl (StreamUrlRequest) returns (StreamUrlResponse);
+
+  // TrackWatchHeartbeat records periodic playback position updates from the video player
+  // to persist resume timestamps and calculate lecture completion.
+  rpc TrackWatchHeartbeat (WatchHeartbeatRequest) returns (WatchHeartbeatResponse);
+}
+
+enum AssetType {
+  ASSET_TYPE_UNSPECIFIED = 0;
+  ASSET_TYPE_VIDEO = 1;
+  ASSET_TYPE_THUMBNAIL = 2;
+  ASSET_TYPE_RESOURCE = 3;
+}
+
+enum TranscodingStatus {
+  TRANSCODING_STATUS_UNSPECIFIED = 0;
+  TRANSCODING_STATUS_PENDING = 1;
+  TRANSCODING_STATUS_PROCESSING = 2;
+  TRANSCODING_STATUS_READY = 3;
+  TRANSCODING_STATUS_FAILED = 4;
+}
+
+message UploadUrlRequest {
+  string uploader_id = 1;
+  string course_id = 2;
+  string lecture_id = 3;
+  string file_name = 4;
+  string content_type = 5;
+  int64 file_size_bytes = 6;
+  AssetType asset_type = 7;
+}
+
+message UploadUrlResponse {
+  string media_asset_id = 1;
+  string upload_url = 2;
+  string object_key = 3;
+  string bucket = 4;
+  int64 expires_in_seconds = 5;
+}
+
+message StreamUrlRequest {
+  string user_id = 1;
+  string course_id = 2;
+  string lecture_id = 3;
+  string media_asset_id = 4;
+  string hls_manifest_key = 5;
+  bool is_preview = 6;
+}
+
+message StreamUrlResponse {
+  string signed_stream_url = 1;
+  int64 expires_in_seconds = 2;
+  TranscodingStatus transcoding_status = 3;
+  int32 duration_seconds = 4;
+}
+
+message WatchHeartbeatRequest {
+  string user_id = 1;
+  string course_id = 2;
+  string lecture_id = 3;
+  int32 position_seconds = 4;
+  int32 duration_seconds = 5;
+  int32 watched_delta_seconds = 6;
+  bool is_playing = 7;
+  int64 client_timestamp_unix = 8;
+}
+
+message WatchHeartbeatResponse {
+  bool accepted = 1;
+  int32 last_position_seconds = 2;
+  double completion_percentage = 3;
+  bool lecture_completed = 4;
+}
