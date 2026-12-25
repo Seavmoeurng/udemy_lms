@@ -87,6 +87,19 @@ def minio_request(
     return client.request(method, target_url, headers=req_headers, **kwargs)
 
 
+def fetch_playlist(client: httpx.Client, url: str, context: str) -> list[str]:
+    """Fetch an HLS playlist the way a browser does and return the URIs it lists."""
+    parsed = urllib.parse.urlsplit(url)
+    api_root = BASE_URL.removesuffix("/api/v1")
+    resp = client.get(f"{api_root}{parsed.path}?{parsed.query}", headers=api_headers())
+    assert_status(resp, 200, context)
+    assert_cors(resp)
+    assert resp.text.startswith("#EXTM3U"), resp.text[:200]
+    uris = [ln for ln in resp.text.splitlines() if ln.strip() and not ln.startswith("#")]
+    assert uris, f"{context}: playlist lists no URIs"
+    return uris
+
+
 def poll_until(
     description: str,
     fn: Callable[[], T | None],
@@ -326,9 +339,17 @@ def main() -> int:
         assert_cors(stream_url_resp)
         signed_stream_url = str(stream_url_resp.json()["stream_url"])
 
-        manifest_resp = minio_request(storage_client, "GET", signed_stream_url)
-        assert_status(manifest_resp, 200, "Fetch signed HLS master.m3u8")
-        assert manifest_resp.text.lstrip().startswith("#EXTM3U"), manifest_resp.text[:200]
+        # Follow master -> renditions -> segments, exactly as a player would.
+        variants = fetch_playlist(api, signed_stream_url, "Fetch signed HLS master.m3u8")
+        assert len(variants) == 2, f"Expected 720p and 480p renditions, got {variants}"
+        for variant_url in variants:
+            for segment_url in fetch_playlist(api, variant_url, "Fetch signed HLS rendition"):
+                seg_resp = minio_request(storage_client, "GET", segment_url)
+                assert_status(seg_resp, 200, "Fetch signed HLS segment")
+                assert seg_resp.content[:1] == b"\x47", "Segment is not MPEG-TS"
+
+        unsigned_resp = api.get(f"{BASE_URL}/media/{media_id}/hls/master.m3u8", headers=api_headers())
+        assert_status(unsigned_resp, 403, "Unsigned HLS playlist must be rejected")
 
         submit_resp = api.post(
             f"{BASE_URL}/instructor/courses/{course_id}/submit",

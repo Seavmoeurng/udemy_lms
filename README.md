@@ -44,6 +44,18 @@ docker compose up --build -d --wait
 - `WELCOME50` — 50% off (organic, 37% instructor share)
 - `INSTRUCTOR97` — 30% off (referral, 97% instructor share)
 
+### Demo Videos
+
+The seeded courses are created without video files. With the stack running, give every seeded video lecture a playable demo clip:
+
+```bash
+pip install httpx
+python scripts/seed_demo_videos.py                    # generates a 30s test clip (needs ffmpeg)
+python scripts/seed_demo_videos.py --video lesson.mp4 # or use your own MP4
+```
+
+Lectures that already have a video are skipped. Lecture durations are updated to match the clip.
+
 ## End-to-End Integration Test
 
 Run [tests/e2e_microservices_test.py](tests/e2e_microservices_test.py) directly with Python 3.12+, `httpx`, and `ffmpeg`:

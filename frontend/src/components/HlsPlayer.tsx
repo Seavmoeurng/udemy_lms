@@ -27,6 +27,9 @@ export function HlsPlayer({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const heartbeatRef = useRef(onHeartbeat);
   const endedRef = useRef(onEnded);
+  // Resume point is read once: saving progress updates the prop during playback and
+  // must not rebuild the player. Render with a `key` per lecture to reset it.
+  const resumeAtRef = useRef(initialPosition);
   const [speed, setSpeed] = useState(1);
   const [streamError, setStreamError] = useState<string | null>(null);
 
@@ -42,31 +45,31 @@ export function HlsPlayer({
 
     let hls: Hls | null = null;
     const seekInitial = () => {
-      if (initialPosition > 0 && Number.isFinite(video.duration)) {
-        video.currentTime = Math.min(initialPosition, Math.max(0, video.duration - 1));
+      const resumeAt = resumeAtRef.current;
+      // A lecture watched to the end starts over instead of resuming on its last frame.
+      if (resumeAt > 0 && resumeAt < video.duration - 2) {
+        video.currentTime = resumeAt;
       }
     };
+    video.addEventListener("loadedmetadata", seekInitial, { once: true });
 
     if (src.includes(".m3u8")) {
       if (Hls.isSupported()) {
         hls = new Hls({ enableWorker: true });
         hls.loadSource(src);
         hls.attachMedia(video);
-        hls.on(Hls.Events.MANIFEST_PARSED, seekInitial);
         hls.on(Hls.Events.ERROR, (_evt, data) => {
           if (data.fatal) {
             setStreamError(
-              "HLS stream segments are not hosted for this seeded sample URL. Upload a video in Instructor Studio to stream adaptive HLS."
+              "This video could not be loaded. Refresh the page to get a new stream link and try again."
             );
           }
         });
       } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
         video.src = src;
-        video.addEventListener("loadedmetadata", seekInitial, { once: true });
       }
     } else {
       video.src = src;
-      video.addEventListener("loadedmetadata", seekInitial, { once: true });
     }
 
     const interval = window.setInterval(() => {
@@ -77,11 +80,12 @@ export function HlsPlayer({
 
     return () => {
       window.clearInterval(interval);
+      video.removeEventListener("loadedmetadata", seekInitial);
       if (hls) {
         hls.destroy();
       }
     };
-  }, [src, initialPosition]);
+  }, [src]);
 
   useEffect(() => {
     if (videoRef.current) {
@@ -114,12 +118,7 @@ export function HlsPlayer({
             ref={videoRef}
             controls
             playsInline
-            onEnded={() => {
-              if (videoRef.current) {
-                heartbeatRef.current?.(Math.floor(videoRef.current.currentTime));
-              }
-              endedRef.current?.();
-            }}
+            onEnded={() => endedRef.current?.()}
             onError={() =>
               setStreamError(
                 "Unable to load video stream. Upload an MP4 in Instructor Studio or verify MinIO."

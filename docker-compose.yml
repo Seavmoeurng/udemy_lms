@@ -193,6 +193,7 @@ services:
       REDIS_ADDR: redis:6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:-redis_secret_pass}
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-udemy_mq}:${RABBITMQ_PASSWORD:-udemy_mq_pass}@rabbitmq:5672/
+      PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
       MINIO_ENDPOINT: minio:9000
       MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-http://localhost:9000}
       MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}

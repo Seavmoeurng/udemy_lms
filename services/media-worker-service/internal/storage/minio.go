@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -103,6 +104,15 @@ func (s *MinIOStorage) PresignGet(ctx context.Context, bucket, objectKey string,
 
 func (s *MinIOStorage) StatObject(ctx context.Context, bucket, objectKey string) (minio.ObjectInfo, error) {
 	return s.internal.StatObject(ctx, bucket, objectKey, minio.StatObjectOptions{})
+}
+
+func (s *MinIOStorage) ReadObject(ctx context.Context, bucket, objectKey string) ([]byte, error) {
+	obj, err := s.internal.GetObject(ctx, bucket, objectKey, minio.GetObjectOptions{})
+	if err != nil {
+		return nil, err
+	}
+	defer obj.Close()
+	return io.ReadAll(obj)
 }
 
 func (s *MinIOStorage) DownloadToFile(ctx context.Context, bucket, objectKey, destPath string) error {

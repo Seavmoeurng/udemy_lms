@@ -239,7 +239,8 @@ async def get_course_by_slug(
                     title=lec.title,
                     content_type=lec.content_type,
                     article_content=lec.article_content if lec.is_free_preview else None,
-                    media_id=lec.media_id,
+                    # A media_id is enough to request a stream URL, so never expose paid ones.
+                    media_id=lec.media_id if lec.is_free_preview else None,
                     video_hls_url=lec.video_hls_url if lec.is_free_preview else None,
                     duration_sec=lec.duration_sec,
                     is_free_preview=lec.is_free_preview,

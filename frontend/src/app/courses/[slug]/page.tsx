@@ -39,6 +39,7 @@ export default function CourseDetailPage() {
   const [enrolled, setEnrolled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [previewLecture, setPreviewLecture] = useState<Lecture | null>(null);
+  const [previewStreamUrl, setPreviewStreamUrl] = useState<string | null>(null);
   const [cartMsg, setCartMsg] = useState<string | null>(null);
   const [busyCart, setBusyCart] = useState(false);
 
@@ -71,6 +72,25 @@ export default function CourseDetailPage() {
       .catch(() => setCourse(null))
       .finally(() => setLoading(false));
   }, [slug, user]);
+
+  useEffect(() => {
+    setPreviewStreamUrl(null);
+    if (!previewLecture?.media_id) return;
+    let cancelled = false;
+    apiRequest<{ stream_url: string }>(
+      `/media/${previewLecture.media_id}/stream-url`,
+      { skipAuth: true }
+    )
+      .then((res) => {
+        if (!cancelled) setPreviewStreamUrl(res.stream_url);
+      })
+      .catch(() => {
+        // no stream yet: the player shows its "not available" message
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [previewLecture]);
 
   if (loading) {
     return (
@@ -413,7 +433,8 @@ export default function CourseDetailPage() {
         {previewLecture ? (
           previewLecture.content_type === "VID" ? (
             <HlsPlayer
-              src={previewLecture.video_hls_url}
+              key={previewLecture.id}
+              src={previewStreamUrl}
               title={previewLecture.title}
             />
           ) : (

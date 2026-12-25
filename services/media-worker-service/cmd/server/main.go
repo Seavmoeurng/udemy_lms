@@ -15,6 +15,7 @@ import (
 	mediav1 "github.com/udemy-lms/media-worker-service/gen/media/v1"
 	"github.com/udemy-lms/media-worker-service/internal/config"
 	"github.com/udemy-lms/media-worker-service/internal/grpcapi"
+	"github.com/udemy-lms/media-worker-service/internal/hls"
 	"github.com/udemy-lms/media-worker-service/internal/httpapi"
 	"github.com/udemy-lms/media-worker-service/internal/queue"
 	"github.com/udemy-lms/media-worker-service/internal/storage"
@@ -51,13 +52,15 @@ func main() {
 	transcoder := worker.NewTranscoder(minioStorage, rabbitClient, redisStore)
 	transcoder.Start(workerCtx)
 
+	hlsSigner := hls.NewSigner(cfg.JWTAccessSecret, cfg.PublicAPIURL)
+
 	grpcLis, err := net.Listen("tcp", ":"+cfg.GRPCPort)
 	if err != nil {
-		log.Fatalf("[%s] failed to listen on gRPC port %s: %v", serviceName, err)
+		log.Fatalf("[%s] failed to listen on gRPC port %s: %v", serviceName, cfg.GRPCPort, err)
 	}
 
 	grpcServer := grpc.NewServer()
-	mediav1.RegisterMediaServiceServer(grpcServer, grpcapi.NewMediaServer(minioStorage, redisStore))
+	mediav1.RegisterMediaServiceServer(grpcServer, grpcapi.NewMediaServer(minioStorage, redisStore, hlsSigner))
 
 	healthServer := health.NewServer()
 	healthServer.SetServingStatus("", grpc_health_v1.HealthCheckResponse_SERVING)
@@ -65,7 +68,7 @@ func main() {
 	grpc_health_v1.RegisterHealthServer(grpcServer, healthServer)
 	reflection.Register(grpcServer)
 
-	httpHandler := httpapi.NewServer(cfg, minioStorage, rabbitClient, redisStore).Handler()
+	httpHandler := httpapi.NewServer(cfg, minioStorage, rabbitClient, redisStore, hlsSigner).Handler()
 	httpServer := &http.Server{
 		Addr:              ":" + cfg.HTTPPort,
 		Handler:           httpHandler,

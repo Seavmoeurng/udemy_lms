@@ -351,6 +351,7 @@ export default function LearnCoursePage() {
             <>
               {activeLecture.content_type === "VID" ? (
                 <HlsPlayer
+                  key={activeLecture.id}
                   src={activeLecture.stream_url}
                   title={activeLecture.title}
                   initialPosition={activeLecture.watched_seconds}
@@ -359,15 +360,13 @@ export default function LearnCoursePage() {
                   onHeartbeat={(secs) =>
                     void saveProgress(activeLecture.id, secs, activeLecture.is_completed)
                   }
-                  onEnded={() => {
-                    if (autoComplete) {
-                      void saveProgress(
-                        activeLecture.id,
-                        activeLecture.duration_sec || activeLecture.watched_seconds,
-                        true
-                      );
-                    }
-                  }}
+                  onEnded={() =>
+                    void saveProgress(
+                      activeLecture.id,
+                      activeLecture.duration_sec || activeLecture.watched_seconds,
+                      autoComplete || activeLecture.is_completed
+                    )
+                  }
                 />
               ) : activeLecture.content_type === "ART" ? (
                 <div className="border-b border-[var(--udemy-border)] bg-[var(--udemy-surface)] p-8">

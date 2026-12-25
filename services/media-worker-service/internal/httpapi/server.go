@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/udemy-lms/media-worker-service/internal/auth"
 	"github.com/udemy-lms/media-worker-service/internal/config"
+	"github.com/udemy-lms/media-worker-service/internal/hls"
 	"github.com/udemy-lms/media-worker-service/internal/queue"
 	"github.com/udemy-lms/media-worker-service/internal/storage"
 	"github.com/udemy-lms/media-worker-service/internal/store"
@@ -24,6 +25,7 @@ type Server struct {
 	storage *storage.MinIOStorage
 	queue   *queue.RabbitClient
 	store   *store.RedisStore
+	signer  *hls.Signer
 }
 
 type problemDetails struct {
@@ -34,12 +36,13 @@ type problemDetails struct {
 	Instance string `json:"instance"`
 }
 
-func NewServer(cfg config.Config, storage *storage.MinIOStorage, queue *queue.RabbitClient, store *store.RedisStore) *Server {
+func NewServer(cfg config.Config, storage *storage.MinIOStorage, queue *queue.RabbitClient, store *store.RedisStore, signer *hls.Signer) *Server {
 	return &Server{
 		cfg:     cfg,
 		storage: storage,
 		queue:   queue,
 		store:   store,
+		signer:  signer,
 	}
 }
 
@@ -187,6 +190,11 @@ func (s *Server) handleMediaSubroutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if mediaID, playlist, ok := strings.Cut(trimmed, "/hls/"); ok && r.Method == http.MethodGet {
+		s.serveSignedPlaylist(w, r, mediaID, playlist)
+		return
+	}
+
 	writeProblem(w, http.StatusNotFound, "Not Found", fmt.Sprintf("Route %s %s was not found.", r.Method, r.URL.Path), r.URL.Path)
 }
 
@@ -260,17 +268,13 @@ func (s *Server) serveSignedStreamURL(w http.ResponseWriter, r *http.Request, me
 		return
 	}
 
-	manifestKey := fmt.Sprintf("%s/master.m3u8", mediaID)
+	manifestKey := mediaID + "/" + hls.MasterPlaylist
 	if _, err := s.storage.StatObject(r.Context(), s.storage.HLSBucket, manifestKey); err != nil {
 		writeProblem(w, http.StatusNotFound, "Not Found", fmt.Sprintf("HLS stream for media %s is not ready or does not exist.", mediaID), r.URL.Path)
 		return
 	}
 
-	signedURL, err := s.storage.PresignGet(r.Context(), s.storage.HLSBucket, manifestKey, presignTTL)
-	if err != nil {
-		writeProblem(w, http.StatusInternalServerError, "Internal Server Error", fmt.Sprintf("Failed to sign HLS stream URL: %v", err), r.URL.Path)
-		return
-	}
+	signedURL := s.signer.PlaylistURL(mediaID, hls.MasterPlaylist, time.Now().Add(hls.StreamTTL))
 
 	var durationSec int32
 	assetStatus := "READY"
@@ -284,8 +288,42 @@ func (s *Server) serveSignedStreamURL(w http.ResponseWriter, r *http.Request, me
 	writeJSON(w, http.StatusOK, map[string]any{
 		"media_id":           mediaID,
 		"stream_url":         signedURL,
-		"expires_in_seconds": int64(presignTTL.Seconds()),
+		"expires_in_seconds": int64(hls.StreamTTL.Seconds()),
 		"duration_sec":       durationSec,
 		"status":             assetStatus,
 	})
+}
+
+// serveSignedPlaylist returns a playlist whose child playlists and segments are all signed.
+func (s *Server) serveSignedPlaylist(w http.ResponseWriter, r *http.Request, mediaID, playlist string) {
+	if _, err := uuid.Parse(mediaID); err != nil || !hls.ValidPlaylistPath(playlist) {
+		writeProblem(w, http.StatusBadRequest, "Bad Request", "Invalid media ID or playlist path.", r.URL.Path)
+		return
+	}
+
+	query := r.URL.Query()
+	expires, ok := s.signer.Verify(mediaID, query.Get("expires"), query.Get("signature"), time.Now())
+	if !ok {
+		writeProblem(w, http.StatusForbidden, "Forbidden", "Stream URL signature is invalid or has expired.", r.URL.Path)
+		return
+	}
+
+	raw, err := s.storage.ReadObject(r.Context(), s.storage.HLSBucket, mediaID+"/"+playlist)
+	if err != nil {
+		writeProblem(w, http.StatusNotFound, "Not Found", fmt.Sprintf("Playlist %s for media %s was not found.", playlist, mediaID), r.URL.Path)
+		return
+	}
+
+	ttl := max(time.Until(expires), time.Second)
+	body, err := s.signer.Rewrite(string(raw), mediaID, playlist, expires, func(relPath string) (string, error) {
+		return s.storage.PresignGet(r.Context(), s.storage.HLSBucket, mediaID+"/"+relPath, ttl)
+	})
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, "Internal Server Error", fmt.Sprintf("Failed to sign playlist: %v", err), r.URL.Path)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	w.Header().Set("Cache-Control", "private, no-store")
+	_, _ = io.WriteString(w, body)
 }

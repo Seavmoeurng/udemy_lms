@@ -120,9 +120,8 @@ async def get_course_player_data(
 
             stream_url = lec.get("video_hls_url")
             if lec.get("content_type") == "VID" and media_id_str:
-                signed = await fetch_signed_stream_url(media_id_str)
-                if signed:
-                    stream_url = signed
+                # The HLS bucket is private, so the unsigned URL can never play.
+                stream_url = await fetch_signed_stream_url(media_id_str)
 
             quiz_obj = quiz_map.get(lid)
             quiz_public = None

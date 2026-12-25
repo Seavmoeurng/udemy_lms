@@ -13,6 +13,7 @@ type Config struct {
 	RabbitMQURL         string
 	MinIOEndpoint       string
 	MinIOPublicEndpoint string
+	PublicAPIURL        string
 	MinIOAccessKey      string
 	MinIOSecretKey      string
 	BucketRawVideos     string
@@ -37,6 +38,7 @@ func Load() Config {
 		RabbitMQURL:         envOrDefault("RABBITMQ_URL", "amqp://udemy_mq:udemy_mq_pass@rabbitmq:5672/"),
 		MinIOEndpoint:       envOrDefault("MINIO_ENDPOINT", "minio:9000"),
 		MinIOPublicEndpoint: envOrDefault("MINIO_PUBLIC_ENDPOINT", "http://localhost:9000"),
+		PublicAPIURL:        envOrDefault("PUBLIC_API_URL", "http://localhost:8000/api/v1"),
 		MinIOAccessKey:      envOrDefault("MINIO_ACCESS_KEY", "minioadmin"),
 		MinIOSecretKey:      envOrDefault("MINIO_SECRET_KEY", "minioadmin123"),
 		BucketRawVideos:     envOrDefault("MINIO_BUCKET_RAW_VIDEOS", "raw-videos"),
