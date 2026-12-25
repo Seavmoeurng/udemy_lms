@@ -352,6 +352,25 @@ async def create_lecture(
             detail="You do not own the course containing this section.",
         )
 
+    # Otherwise an instructor could gain access to another's video by re-using its media_id.
+    if payload.media_id is not None:
+        used_by_other = await db.scalar(
+            select(Lecture.id)
+            .join(Section, Lecture.section_id == Section.id)
+            .join(Course, Section.course_id == Course.id)
+            .where(
+                Lecture.media_id == payload.media_id,
+                Course.instructor_id != current_user.id,
+            )
+            .limit(1)
+        )
+        if used_by_other is not None:
+            raise ProblemException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                title="Forbidden",
+                detail="This video belongs to another instructor.",
+            )
+
     sort_order = payload.sort_order
     if sort_order is None:
         max_order = await db.scalar(

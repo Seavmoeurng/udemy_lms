@@ -13,6 +13,7 @@ import {
   UploadCloud,
   Users,
 } from "lucide-react";
+import { QuizEditor } from "@/components/QuizEditor";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -25,6 +26,7 @@ import type {
   CourseDetail,
   CourseLevel,
   CourseListItem,
+  Lecture,
   LectureContentType,
   PresignUploadResponse,
   Section,
@@ -55,6 +57,8 @@ export default function InstructorStudioPage() {
   const [lecType, setLecType] = useState<LectureContentType>("VID");
   const [lecArticle, setLecArticle] = useState("");
   const [lecPreview, setLecPreview] = useState(true);
+
+  const [quizLecture, setQuizLecture] = useState<Lecture | null>(null);
 
   // Direct MinIO MP4 Upload
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -201,7 +205,7 @@ export default function InstructorStudioPage() {
     if (!selectedCourse || !activeSectionId || !lecTitle.trim()) return;
     setErrorMsg(null);
     try {
-      const lec = await apiRequest(
+      const lec = await apiRequest<Lecture>(
         `/instructor/sections/${activeSectionId}/lectures`,
         {
           method: "POST",
@@ -225,13 +229,14 @@ export default function InstructorStudioPage() {
               ...prev,
               sections: prev.sections.map((s) =>
                 s.id === activeSectionId
-                  ? { ...s, lectures: [...s.lectures, lec as Section["lectures"][number]] }
+                  ? { ...s, lectures: [...s.lectures, lec] }
                   : s
               ),
             }
           : prev
       );
       setStatusMsg("Lecture attached to section.");
+      if (lec.content_type === "QUIZ") setQuizLecture(lec);
     } catch (err) {
       setErrorMsg(err instanceof ApiError ? err.detail : "Failed to add lecture.");
     }
@@ -276,6 +281,21 @@ export default function InstructorStudioPage() {
 
   return (
     <div className="udemy-container py-10">
+      {quizLecture ? (
+        <QuizEditor
+          key={quizLecture.id}
+          lectureId={quizLecture.id}
+          lectureTitle={quizLecture.title}
+          onClose={() => setQuizLecture(null)}
+          onSaved={(count) => {
+            setQuizLecture(null);
+            setErrorMsg(null);
+            setStatusMsg(
+              `Saved "${quizLecture.title}" with ${count} question${count === 1 ? "" : "s"}.`
+            );
+          }}
+        />
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--udemy-border)] pb-5">
         <div>
           <h1 className="text-3xl font-extrabold">Instructor Studio</h1>
@@ -540,6 +560,15 @@ export default function InstructorStudioPage() {
                             <li key={l.id}>
                               • [{l.content_type}] {l.title}
                               {l.media_id ? ` (media: ${l.media_id.slice(0, 8)}...)` : ""}
+                              {l.content_type === "QUIZ" ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setQuizLecture(l)}
+                                  className="ml-2 font-bold text-[var(--udemy-purple-deep)] underline"
+                                >
+                                  Edit questions
+                                </button>
+                              ) : null}
                             </li>
                           ))}
                         </ul>

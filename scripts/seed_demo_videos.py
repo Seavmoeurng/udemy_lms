@@ -1,6 +1,7 @@
 """Attach a playable demo clip to every seeded video lecture that has no video yet.
 
-Uses the public API only: upload one MP4, then queue a transcode of it for each lecture.
+Uses the public API only: each instructor uploads the MP4 once, then queues a transcode
+of it for each of their lectures.
 """
 
 from __future__ import annotations
@@ -37,8 +38,8 @@ def generate_clip() -> bytes:
         return out.read_bytes()
 
 
-def has_stream(client: httpx.Client, media_id: str) -> bool:
-    resp = client.get(f"{BASE_URL}/media/{media_id}/stream-url")
+def has_stream(client: httpx.Client, media_id: str, headers: dict[str, str]) -> bool:
+    resp = client.get(f"{BASE_URL}/media/{media_id}/stream-url", headers=headers)
     if resp.status_code not in (200, 404):
         resp.raise_for_status()
     return resp.status_code == 200
@@ -51,7 +52,7 @@ def main() -> int:
 
     with httpx.Client(timeout=60.0) as client:
         pending: dict[str, str] = {}
-        headers: dict[str, str] = {}
+        owner_headers: dict[str, dict[str, str]] = {}
         for email in INSTRUCTORS:
             login = client.post(f"{BASE_URL}/auth/login", json={"email": email, "password": PASSWORD})
             login.raise_for_status()
@@ -64,8 +65,11 @@ def main() -> int:
                 for section in detail.json()["sections"]:
                     for lecture in section["lectures"]:
                         media_id = lecture.get("media_id")
-                        if lecture["content_type"] == "VID" and media_id and not has_stream(client, media_id):
+                        if lecture["content_type"] != "VID" or not media_id:
+                            continue
+                        if not has_stream(client, media_id, headers):
                             pending[media_id] = f"{course['title']} / {lecture['title']}"
+                            owner_headers[media_id] = headers
 
         if not pending:
             print("Every video lecture already has a video.")
@@ -77,24 +81,28 @@ def main() -> int:
             print(f"Not found: {exc.filename}. Install ffmpeg or pass --video FILE.", file=sys.stderr)
             return 1
 
-        presign = client.post(f"{BASE_URL}/media/presign-upload", headers=headers)
-        presign.raise_for_status()
-        upload = presign.json()
-        client.put(
-            upload["upload_url"], content=clip, headers={"Content-Type": "video/mp4"}
-        ).raise_for_status()
-
+        object_keys: dict[str, str] = {}
         for media_id in pending:
+            headers = owner_headers[media_id]
+            token = headers["Authorization"]
+            if token not in object_keys:
+                presign = client.post(f"{BASE_URL}/media/presign-upload", headers=headers)
+                presign.raise_for_status()
+                upload = presign.json()
+                client.put(
+                    upload["upload_url"], content=clip, headers={"Content-Type": "video/mp4"}
+                ).raise_for_status()
+                object_keys[token] = upload["object_key"]
             client.post(
                 f"{BASE_URL}/media/{media_id}/done",
                 headers=headers,
-                json={"object_key": upload["object_key"]},
+                json={"object_key": object_keys[token]},
             ).raise_for_status()
         print(f"Queued {len(pending)} lectures for transcoding...", flush=True)
 
         deadline = time.monotonic() + TIMEOUT_SECONDS
         while pending and time.monotonic() < deadline:
-            for media_id in [m for m in pending if has_stream(client, m)]:
+            for media_id in [m for m in pending if has_stream(client, m, owner_headers[m])]:
                 print(f"  ready: {pending.pop(media_id)}", flush=True)
             if pending:
                 time.sleep(2)

@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 
 from fastapi import APIRouter, Depends, status
@@ -6,8 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.auth import CurrentUser, get_current_user, require_instructor_or_admin
-from app.core.clients import fetch_course, fetch_signed_stream_url
+from app.core.clients import fetch_course, fetch_lecture_instructor_id
 from app.core.exceptions import ProblemException
+from app.core.media_client import fetch_signed_stream_url
 from app.core.progress_service import extract_lecture_ids, update_lecture_progress_and_certificate
 from app.db.session import get_db
 from app.models.learning import Enrollment, LectureProgress, Quiz
@@ -19,6 +21,7 @@ from app.schemas.learning import (
     LearnSectionItem,
     ProgressUpdateRequest,
     ProgressUpdateResponse,
+    QuizEditorResponse,
     QuizPublicResponse,
     QuizQuestionPublic,
     QuizSubmitRequest,
@@ -110,6 +113,24 @@ async def get_course_player_data(
         )
         quiz_map = {q.lecture_id: q for q in quizzes}
 
+    # The HLS bucket is private, so the unsigned video_hls_url can never play. Fetched
+    # together, so that a media-service outage costs one timeout, not one per lecture.
+    videos = {
+        uuid.UUID(str(lec["id"])): str(lec["media_id"])
+        for sec in course.get("sections", [])
+        for lec in sec.get("lectures", [])
+        if lec.get("content_type") == "VID" and lec.get("media_id")
+    }
+    signed_urls = await asyncio.gather(
+        *(
+            fetch_signed_stream_url(
+                media_id, user_id=current_user.id, course_id=course_id, lecture_id=video_lecture_id
+            )
+            for video_lecture_id, media_id in videos.items()
+        )
+    )
+    stream_urls = dict(zip(videos, signed_urls, strict=True))
+
     sections_out: list[LearnSectionItem] = []
     for sec in sorted(course.get("sections", []), key=lambda s: s.get("sort_order", 0)):
         lectures_out: list[LearnLectureItem] = []
@@ -118,10 +139,7 @@ async def get_course_player_data(
             prog = progress_map.get(lid)
             media_id_str = str(lec["media_id"]) if lec.get("media_id") else None
 
-            stream_url = lec.get("video_hls_url")
-            if lec.get("content_type") == "VID" and media_id_str:
-                # The HLS bucket is private, so the unsigned URL can never play.
-                stream_url = await fetch_signed_stream_url(media_id_str)
+            stream_url = stream_urls[lid] if lid in stream_urls else lec.get("video_hls_url")
 
             quiz_obj = quiz_map.get(lid)
             quiz_public = None
@@ -342,13 +360,48 @@ async def submit_quiz(
     )
 
 
+async def _require_lecture_owner(lecture_id: uuid.UUID, user: CurrentUser) -> None:
+    owner_id = await fetch_lecture_instructor_id(lecture_id)
+    if user.role != "ADMIN" and owner_id != user.id:
+        raise ProblemException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            title="Forbidden",
+            detail="You do not own the course containing this lecture.",
+        )
+
+
+@router.get("/lectures/{lecture_id}/quiz", response_model=QuizEditorResponse)
+async def get_quiz_for_editing(
+    lecture_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_instructor_or_admin),
+    db: AsyncSession = Depends(get_db),
+) -> QuizEditorResponse:
+    await _require_lecture_owner(lecture_id, current_user)
+    quiz = (
+        await db.execute(select(Quiz).where(Quiz.lecture_id == lecture_id))
+    ).scalar_one_or_none()
+    if quiz is None:
+        raise ProblemException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            title="Not Found",
+            detail=f"No quiz exists for lecture {lecture_id}.",
+        )
+    return QuizEditorResponse(
+        lecture_id=quiz.lecture_id,
+        passing_score=quiz.passing_score,
+        questions=quiz.questions_payload or [],
+    )
+
+
 @router.put("/lectures/{lecture_id}/quiz", response_model=QuizPublicResponse)
 async def upsert_quiz(
     lecture_id: uuid.UUID,
     payload: QuizUpsertRequest,
-    _: CurrentUser = Depends(require_instructor_or_admin),
+    current_user: CurrentUser = Depends(require_instructor_or_admin),
     db: AsyncSession = Depends(get_db),
 ) -> QuizPublicResponse:
+    await _require_lecture_owner(lecture_id, current_user)
+
     quiz = (
         await db.execute(select(Quiz).where(Quiz.lecture_id == lecture_id))
     ).scalar_one_or_none()

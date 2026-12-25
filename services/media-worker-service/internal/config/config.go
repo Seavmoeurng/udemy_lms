@@ -14,6 +14,7 @@ type Config struct {
 	MinIOEndpoint       string
 	MinIOPublicEndpoint string
 	PublicAPIURL        string
+	CatalogServiceURL   string
 	MinIOAccessKey      string
 	MinIOSecretKey      string
 	BucketRawVideos     string
@@ -39,6 +40,7 @@ func Load() Config {
 		MinIOEndpoint:       envOrDefault("MINIO_ENDPOINT", "minio:9000"),
 		MinIOPublicEndpoint: envOrDefault("MINIO_PUBLIC_ENDPOINT", "http://localhost:9000"),
 		PublicAPIURL:        envOrDefault("PUBLIC_API_URL", "http://localhost:8000/api/v1"),
+		CatalogServiceURL:   envOrDefault("CATALOG_SERVICE_URL", "http://catalog-service:8002"),
 		MinIOAccessKey:      envOrDefault("MINIO_ACCESS_KEY", "minioadmin"),
 		MinIOSecretKey:      envOrDefault("MINIO_SECRET_KEY", "minioadmin123"),
 		BucketRawVideos:     envOrDefault("MINIO_BUCKET_RAW_VIDEOS", "raw-videos"),

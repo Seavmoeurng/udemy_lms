@@ -35,6 +35,13 @@ class Settings(BaseSettings):
         return key.startswith("sk_") and "placeholder" not in key.lower()
 
     @property
+    def mock_payments_enabled(self) -> bool:
+        # A production Stripe key means real sales, even if the sandbox flag was left on.
+        return self.payment_sandbox_mode and not self.stripe_secret_key.strip().startswith(
+            ("sk_live_", "rk_live_")
+        )
+
+    @property
     def has_live_webhook_secret(self) -> bool:
         sec = self.stripe_webhook_secret.strip()
         return sec.startswith("whsec_") and "placeholder" not in sec.lower()

@@ -1,7 +1,8 @@
 import uuid
 from datetime import datetime
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 
 class CertificateSummary(BaseModel):
@@ -45,11 +46,20 @@ class QuizQuestionPublic(BaseModel):
     options: list[str]
 
 
+QuizText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
 class QuizQuestionWithAnswer(BaseModel):
-    id: str
-    question: str
-    options: list[str]
+    id: QuizText
+    question: QuizText
+    options: list[QuizText] = Field(min_length=2, max_length=10)
     correct_index: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _correct_option_exists(self) -> "QuizQuestionWithAnswer":
+        if self.correct_index >= len(self.options):
+            raise ValueError("correct_index must point to one of the options")
+        return self
 
 
 class QuizPublicResponse(BaseModel):
@@ -60,8 +70,23 @@ class QuizPublicResponse(BaseModel):
 
 
 class QuizUpsertRequest(BaseModel):
-    questions_payload: list[QuizQuestionWithAnswer] = Field(min_length=1)
+    questions_payload: list[QuizQuestionWithAnswer] = Field(min_length=1, max_length=100)
     passing_score: int = Field(default=70, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def _unique_question_ids(self) -> "QuizUpsertRequest":
+        ids = [q.id for q in self.questions_payload]
+        if len(set(ids)) != len(ids):
+            raise ValueError("question ids must be unique")
+        return self
+
+
+class QuizEditorResponse(BaseModel):
+    """Includes the correct answers: only for the course's instructor or an admin."""
+
+    lecture_id: uuid.UUID
+    passing_score: int
+    questions: list[dict[str, Any]]
 
 
 class LearnLectureItem(BaseModel):

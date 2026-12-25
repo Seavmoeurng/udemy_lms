@@ -339,6 +339,51 @@ def main() -> int:
         assert_cors(stream_url_resp)
         signed_stream_url = str(stream_url_resp.json()["stream_url"])
 
+        # Not published yet, so only the owner may stream it, through either route.
+        inst2_login = api.post(
+            f"{BASE_URL}/auth/login",
+            headers=api_headers(),
+            json={"email": "instructor2@udemy-clone.local", "password": "Teach123!"},
+        )
+        assert_status(inst2_login, 200, "Second instructor login")
+        inst2_token = inst2_login.json()["access_token"]
+        for route in ("lectures", "media"):
+            stream_path = f"{BASE_URL}/{route}/{media_id}/stream-url"
+            assert_status(api.get(stream_path, headers=api_headers()), 401, f"Anonymous {route} stream-url")
+            assert_status(
+                api.get(stream_path, headers=api_headers(inst2_token)), 403, f"Non-owner {route} stream-url"
+            )
+        overwrite_resp = api.post(
+            f"{BASE_URL}/media/{media_id}/done",
+            headers=api_headers(inst2_token),
+            json={"object_key": object_key},
+        )
+        assert_status(overwrite_resp, 403, "Non-owner must not replace another instructor's video")
+
+        quiz_resp = api.put(
+            f"{BASE_URL}/lectures/{lecture_id}/quiz",
+            headers=api_headers(inst2_token),
+            json={
+                "passing_score": 80,
+                "questions_payload": [
+                    {"id": "q1", "question": "Hijacked?", "options": ["Yes", "No"], "correct_index": 0}
+                ],
+            },
+        )
+        assert_status(quiz_resp, 403, "Non-owner must not write another instructor's quiz")
+        quiz_read = api.get(f"{BASE_URL}/lectures/{lecture_id}/quiz", headers=api_headers(inst2_token))
+        assert_status(quiz_read, 403, "Non-owner must not read another instructor's quiz answers")
+        bad_quiz = api.put(
+            f"{BASE_URL}/lectures/{lecture_id}/quiz",
+            headers=api_headers(inst_token),
+            json={
+                "questions_payload": [
+                    {"id": "q1", "question": "Unanswerable?", "options": ["Yes", "No"], "correct_index": 2}
+                ]
+            },
+        )
+        assert_status(bad_quiz, 422, "Quiz whose correct answer is not an option")
+
         # Follow master -> renditions -> segments, exactly as a player would.
         variants = fetch_playlist(api, signed_stream_url, "Fetch signed HLS master.m3u8")
         assert len(variants) == 2, f"Expected 720p and 480p renditions, got {variants}"
@@ -483,9 +528,13 @@ def main() -> int:
             headers=api_headers(),
             json={"order_id": order_id, "payment_provider_id": f"e2e_sandbox_{run_tag}"},
         )
-        assert_status(webhook_resp, 200, "POST /webhooks/payment (sandbox)")
+        assert_status(webhook_resp, 401, "Unsigned POST /webhooks/payment must be rejected")
         assert_cors(webhook_resp)
-        paid_order = webhook_resp.json()["order"]
+
+        pay_resp = api.post(f"{BASE_URL}/orders/{order_id}/mock-pay", headers=api_headers(stu_token))
+        assert_status(pay_resp, 200, "POST /orders/{id}/mock-pay (sandbox)")
+        assert_cors(pay_resp)
+        paid_order = pay_resp.json()["order"]
         assert paid_order["status"] == "PAID", paid_order
 
         post_cart_resp = api.get(f"{BASE_URL}/cart", headers=api_headers(stu_token))

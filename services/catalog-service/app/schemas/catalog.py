@@ -139,6 +139,18 @@ class InternalCourseResponse(BaseModel):
     sections: list[SectionResponse] = Field(default_factory=list)
 
 
+class InternalLectureOwnerResponse(BaseModel):
+    lecture_id: uuid.UUID
+    course_id: uuid.UUID
+    instructor_id: uuid.UUID
+
+
+class InternalMediaAccessResponse(BaseModel):
+    media_id: uuid.UUID
+    is_public: bool
+    instructor_ids: list[uuid.UUID]
+
+
 class CourseCreateRequest(BaseModel):
     title: str = Field(min_length=3, max_length=255)
     category_id: uuid.UUID
