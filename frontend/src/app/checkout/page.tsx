@@ -2,7 +2,8 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { CheckCircle2, CreditCard, Lock, ShieldCheck } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { CreditCard, Lock, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useAuth } from "@/contexts/AuthContext";
@@ -12,12 +13,12 @@ import type { CheckoutResponse, PaymentCompletionResponse } from "@/lib/types";
 import { formatPrice } from "@/lib/utils";
 
 export default function CheckoutPage() {
+  const router = useRouter();
   const { user } = useAuth();
-  const { cart, refreshCart } = useCart();
+  const { cart } = useCart();
 
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [completed, setCompleted] = useState<PaymentCompletionResponse | null>(null);
 
   if (!user) {
     return (
@@ -29,48 +30,6 @@ export default function CheckoutPage() {
         <Link href="/login" className="mt-5 inline-block">
           <Button>Log in</Button>
         </Link>
-      </div>
-    );
-  }
-
-  if (completed) {
-    return (
-      <div className="udemy-container flex min-h-[65vh] items-center justify-center py-12">
-        <div className="w-full max-w-xl border border-[var(--udemy-border)] bg-white p-8 text-center shadow-sm">
-          <CheckCircle2 className="mx-auto h-14 w-14 text-emerald-600" />
-          <h1 className="mt-4 text-2xl font-extrabold text-[var(--udemy-black)]">
-            Order Paid &amp; Courses Unlocked!
-          </h1>
-          <p className="mt-2 text-sm text-[var(--udemy-muted)]">
-            {completed.message} Your enrollments are being provisioned automatically via RabbitMQ.
-          </p>
-          <div className="mt-5 border border-[var(--udemy-border)] bg-[var(--udemy-surface)] p-4 text-left text-xs">
-            <p className="font-mono">Order ID: {completed.order.id}</p>
-            <p className="mt-1 font-bold">
-              Total Paid: {formatPrice(completed.order.total_amount)}
-            </p>
-            <ul className="mt-2 space-y-1">
-              {completed.order.items.map((item) => (
-                <li key={item.id} className="flex justify-between">
-                  <span>{item.course_title}</span>
-                  <span className="font-mono">
-                    {formatPrice(item.unit_price)} (Share {item.instructor_share_pct}%)
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-          <div className="mt-6 flex justify-center gap-3">
-            <Link href="/my-learning">
-              <Button size="lg">Go to My Learning</Button>
-            </Link>
-            <Link href="/courses">
-              <Button size="lg" variant="outline">
-                Browse more courses
-              </Button>
-            </Link>
-          </div>
-        </div>
       </div>
     );
   }
@@ -89,15 +48,13 @@ export default function CheckoutPage() {
         return;
       }
 
-      const paidRes = await apiRequest<PaymentCompletionResponse>(
+      await apiRequest<PaymentCompletionResponse>(
         `/orders/${checkoutRes.order.id}/mock-pay`,
         { method: "POST", body: JSON.stringify({}) }
       );
-      await refreshCart();
-      setCompleted(paidRes);
+      router.push(`/checkout/success?order_id=${checkoutRes.order.id}`);
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : "Checkout failed.");
-    } finally {
       setProcessing(false);
     }
   };

@@ -23,9 +23,19 @@ from app.schemas.order import (
     CheckoutResponse,
     OrderResponse,
     PaymentCompletionResponse,
+    WebhookIgnoredResponse,
 )
 
+# Other Stripe events (expired sessions, failed payments, ...) must never pay an order.
+PAID_EVENT_TYPES = {"checkout.session.completed", "checkout.session.async_payment_succeeded"}
+PAID_PAYMENT_STATUSES = {"paid", "no_payment_required"}
+
 router = APIRouter(prefix="/api/v1", tags=["Orders & Payments"])
+
+
+def _can_mock_pay(order: Order) -> bool:
+    """Free orders never reach Stripe, so they complete this way in every mode."""
+    return get_settings().mock_payments_enabled or order.total_amount <= Decimal("0.00")
 
 
 async def _load_order(db: AsyncSession, order_id: uuid.UUID) -> Order | None:
@@ -197,7 +207,9 @@ async def checkout(
     return CheckoutResponse(
         order=OrderResponse.model_validate(loaded),
         stripe_checkout_url=stripe_checkout_url,
-        mock_checkout_url=f"/api/v1/orders/{loaded.id}/mock-pay",
+        mock_checkout_url=(
+            f"/api/v1/orders/{loaded.id}/mock-pay" if _can_mock_pay(loaded) else None
+        ),
     )
 
 
@@ -222,6 +234,13 @@ async def mock_pay_order(
             detail="You do not own this order.",
         )
 
+    if not _can_mock_pay(order):
+        raise ProblemException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            title="Forbidden",
+            detail="Sandbox payments are disabled. Please pay through Stripe.",
+        )
+
     paid_order, transitioned = await _finalize_order_paid(
         db, order, provider_id=order.payment_provider_id or f"mock_pi_{order.id}"
     )
@@ -232,53 +251,56 @@ async def mock_pay_order(
     )
 
 
-@router.post("/webhooks/payment", response_model=PaymentCompletionResponse)
+@router.post(
+    "/webhooks/payment",
+    response_model=PaymentCompletionResponse | WebhookIgnoredResponse,
+)
 async def payment_webhook(
     request: Request,
     db: AsyncSession = Depends(get_db),
-) -> PaymentCompletionResponse:
+) -> PaymentCompletionResponse | WebhookIgnoredResponse:
+    """Accept Stripe-signed events only, in every mode. Sandbox payments use /mock-pay."""
     settings = get_settings()
-    raw_body = await request.body()
     sig_header = request.headers.get("Stripe-Signature")
+    if not sig_header:
+        raise ProblemException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            title="Unauthorized",
+            detail="Missing Stripe-Signature header.",
+        )
+    # The placeholder secret is public in the repository, so anyone could sign with it.
+    if not settings.has_live_webhook_secret:
+        raise ProblemException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            title="Service Unavailable",
+            detail="STRIPE_WEBHOOK_SECRET is not configured, so webhooks cannot be verified.",
+        )
 
-    if settings.has_live_webhook_secret and sig_header:
-        try:
-            event = stripe.Webhook.construct_event(
-                payload=raw_body,
-                sig_header=sig_header,
-                secret=settings.stripe_webhook_secret,
-            )
-            payload = dict(event)
-        except Exception as exc:
-            raise ProblemException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                title="Bad Request",
-                detail=f"Invalid Stripe webhook signature: {exc}",
-            ) from exc
-    else:
-        if not settings.payment_sandbox_mode:
-            raise ProblemException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                title="Unauthorized",
-                detail="Missing valid Stripe-Signature header.",
-            )
-        try:
-            payload = json.loads(raw_body.decode("utf-8"))
-        except Exception as exc:
-            raise ProblemException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                title="Bad Request",
-                detail="Invalid webhook JSON payload.",
-            ) from exc
+    raw_body = await request.body()
+    try:
+        stripe.Webhook.construct_event(
+            payload=raw_body,
+            sig_header=sig_header,
+            secret=settings.stripe_webhook_secret.strip(),
+        )
+        payload = json.loads(raw_body)
+    except Exception as exc:
+        raise ProblemException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            title="Bad Request",
+            detail="Invalid Stripe webhook signature or payload.",
+        ) from exc
 
     data_obj = payload.get("data", {}).get("object", {}) if isinstance(payload.get("data"), dict) else {}
+    if (
+        payload.get("type") not in PAID_EVENT_TYPES
+        or data_obj.get("payment_status") not in PAID_PAYMENT_STATUSES
+    ):
+        return WebhookIgnoredResponse(message="Event ignored: it does not confirm a payment.")
+
     metadata = data_obj.get("metadata", {}) if isinstance(data_obj.get("metadata"), dict) else {}
 
-    raw_order_id = (
-        payload.get("order_id")
-        or metadata.get("order_id")
-        or data_obj.get("client_reference_id")
-    )
+    raw_order_id = metadata.get("order_id") or data_obj.get("client_reference_id")
     if not raw_order_id:
         raise ProblemException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -304,8 +326,7 @@ async def payment_webhook(
         )
 
     provider_id = (
-        payload.get("payment_provider_id")
-        or data_obj.get("payment_intent")
+        data_obj.get("payment_intent")
         or data_obj.get("id")
         or f"webhook_{order.id}"
     )

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/udemy-lms/media-worker-service/internal/auth"
+	"github.com/udemy-lms/media-worker-service/internal/catalog"
 	"github.com/udemy-lms/media-worker-service/internal/config"
 	"github.com/udemy-lms/media-worker-service/internal/hls"
 	"github.com/udemy-lms/media-worker-service/internal/queue"
@@ -26,6 +28,8 @@ type Server struct {
 	queue   *queue.RabbitClient
 	store   *store.RedisStore
 	signer  *hls.Signer
+	catalog *catalog.Client
+	owners  ownerStore
 }
 
 type problemDetails struct {
@@ -43,6 +47,8 @@ func NewServer(cfg config.Config, storage *storage.MinIOStorage, queue *queue.Ra
 		queue:   queue,
 		store:   store,
 		signer:  signer,
+		catalog: catalog.NewClient(cfg.CatalogServiceURL),
+		owners:  store,
 	}
 }
 
@@ -143,7 +149,8 @@ func (s *Server) handlePresignUpload(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusMethodNotAllowed, "Method Not Allowed", "Use POST for /api/v1/media/presign-upload.", r.URL.Path)
 		return
 	}
-	if _, ok := s.authenticate(w, r, "INSTRUCTOR"); !ok {
+	claims, ok := s.authenticate(w, r, "INSTRUCTOR")
+	if !ok {
 		return
 	}
 
@@ -155,6 +162,10 @@ func (s *Server) handlePresignUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := s.owners.SetOwner(r.Context(), mediaID, claims.UserID); err != nil {
+		writeProblem(w, http.StatusServiceUnavailable, "Service Unavailable", "Could not register the upload.", r.URL.Path)
+		return
+	}
 	_ = s.store.SetAsset(r.Context(), store.AssetMetadata{
 		MediaID:   mediaID,
 		Status:    "PENDING",
@@ -199,7 +210,8 @@ func (s *Server) handleMediaSubroutes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUploadDone(w http.ResponseWriter, r *http.Request, mediaID string) {
-	if _, ok := s.authenticate(w, r, "INSTRUCTOR", "ADMIN"); !ok {
+	claims, ok := s.authenticate(w, r, "INSTRUCTOR", "ADMIN")
+	if !ok {
 		return
 	}
 
@@ -224,6 +236,16 @@ func (s *Server) handleUploadDone(w http.ResponseWriter, r *http.Request, mediaI
 		objectKey = mediaID + ".mp4"
 	}
 	objectKey = strings.TrimPrefix(objectKey, s.storage.RawBucket+"/")
+
+	allowed, err := s.canPublishUpload(r.Context(), claims, mediaID, objectKey)
+	if err != nil {
+		writeProblem(w, http.StatusServiceUnavailable, "Service Unavailable", "Could not check who owns this video.", r.URL.Path)
+		return
+	}
+	if !allowed {
+		writeProblem(w, http.StatusForbidden, "Forbidden", "You do not own this video.", r.URL.Path)
+		return
+	}
 
 	if _, err := s.storage.StatObject(r.Context(), s.storage.RawBucket, objectKey); err != nil {
 		writeProblem(w, http.StatusNotFound, "Not Found", fmt.Sprintf("Uploaded video %s/%s was not found in MinIO.", s.storage.RawBucket, objectKey), r.URL.Path)
@@ -262,9 +284,40 @@ func (s *Server) handleLectureStreamURL(w http.ResponseWriter, r *http.Request) 
 	s.serveSignedStreamURL(w, r, mediaID)
 }
 
+// authorizeStream lets through free previews, the owning instructor and admins. Enrolled
+// students get their URLs from learning-engagement-service (GET /courses/{id}/learn),
+// which checks the enrollment and calls GetSignedStreamUrl over gRPC.
+func (s *Server) authorizeStream(w http.ResponseWriter, r *http.Request, mediaID string) bool {
+	claims, authErr := auth.ParseBearerToken(r.Header.Get("Authorization"), s.cfg.JWTAccessSecret)
+	if authErr == nil && claims.Role == "ADMIN" {
+		return true
+	}
+
+	access, err := s.catalog.MediaAccess(r.Context(), mediaID)
+	if err != nil && !errors.Is(err, catalog.ErrNotFound) {
+		writeProblem(w, http.StatusServiceUnavailable, "Service Unavailable", "Could not check access to this video.", r.URL.Path)
+		return false
+	}
+	if err == nil && access.IsPublic {
+		return true
+	}
+	if authErr != nil {
+		writeProblem(w, http.StatusUnauthorized, "Unauthorized", authErr.Error(), r.URL.Path)
+		return false
+	}
+	if claims.Role == "INSTRUCTOR" && access.HasInstructor(claims.UserID) {
+		return true
+	}
+	writeProblem(w, http.StatusForbidden, "Forbidden", "You do not have access to this video. Enrolled students can watch it in the course player.", r.URL.Path)
+	return false
+}
+
 func (s *Server) serveSignedStreamURL(w http.ResponseWriter, r *http.Request, mediaID string) {
 	if _, err := uuid.Parse(mediaID); err != nil {
 		writeProblem(w, http.StatusBadRequest, "Bad Request", "media_id must be a valid UUID.", r.URL.Path)
+		return
+	}
+	if !s.authorizeStream(w, r, mediaID) {
 		return
 	}
 

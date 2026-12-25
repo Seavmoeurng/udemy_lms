@@ -9,5 +9,7 @@ redis==5.2.1
 aio-pika==9.5.4
 PyJWT==2.10.1
 httpx==0.28.1
+grpcio==1.68.1
+protobuf==5.29.2
 reportlab==4.2.5
 minio==7.2.12

@@ -14,6 +14,10 @@ Udemy-class E-Commerce & LMS platform built with a strict Microservices Architec
 | `media-worker-service` | Go 1.22 (gRPC & HTTP), FFmpeg HLS | `8005` / `8006` | MinIO, Redis |
 | `frontend` | Next.js 15 (App Router), TypeScript, Tailwind | `3000` | — |
 
+Ports `8001`–`8006` are published on `127.0.0.1` only, for debugging. They bypass the gateway and include internal routes without login, so never expose them to a network.
+
+`learning-engagement-service` gets signed video URLs from `media-worker-service` over gRPC (`GetSignedStreamUrl` in [proto/media_service.proto](proto/media_service.proto)). Callers must send a service token as `authorization` metadata. The Python stubs are generated during the image build.
+
 Supporting infrastructure: PostgreSQL 16 (4 isolated databases), Redis 7, RabbitMQ 3, and MinIO (`raw-videos`, `hls-streams`, `thumbnails`, `certificates`).
 
 ## Requirements
@@ -55,6 +59,10 @@ python scripts/seed_demo_videos.py --video lesson.mp4 # or use your own MP4
 ```
 
 Lectures that already have a video are skipped. Lecture durations are updated to match the clip.
+
+### Payments and Webhooks
+
+Sandbox checkout pays through `POST /orders/{id}/mock-pay`, as the signed-in buyer. It is refused when `PAYMENT_SANDBOX_MODE=false` or a live Stripe key is set, except for orders that cost nothing. `POST /webhooks/payment` only accepts events signed by Stripe, in every mode. Until `STRIPE_WEBHOOK_SECRET` is set to a real `whsec_...` value it rejects everything. To test webhooks locally, run `stripe listen --forward-to localhost:8000/api/v1/webhooks/payment` and use the secret it prints.
 
 ## End-to-End Integration Test
 

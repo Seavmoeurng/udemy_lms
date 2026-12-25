@@ -20,7 +20,19 @@ type jwtMapClaims struct {
 	jwt.RegisteredClaims
 }
 
+// ParseBearerToken accepts user access tokens only.
 func ParseBearerToken(authHeader, secret string) (Claims, error) {
+	return parseToken(authHeader, secret, "access")
+}
+
+// IsServiceToken reports whether the header holds a valid token issued by another
+// backend service, which has already done its own access check.
+func IsServiceToken(authHeader, secret string) bool {
+	_, err := parseToken(authHeader, secret, "service")
+	return err == nil
+}
+
+func parseToken(authHeader, secret, tokenType string) (Claims, error) {
 	if authHeader == "" {
 		return Claims{}, errors.New("missing Authorization header")
 	}
@@ -41,7 +53,7 @@ func ParseBearerToken(authHeader, secret string) (Claims, error) {
 	}
 
 	claims, ok := parsed.Claims.(*jwtMapClaims)
-	if !ok || claims.Type != "access" || claims.Subject == "" {
+	if !ok || claims.Type != tokenType || claims.Subject == "" {
 		return Claims{}, errors.New("invalid access token claims")
 	}
 

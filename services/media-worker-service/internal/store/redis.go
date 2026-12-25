@@ -79,6 +79,24 @@ func (s *RedisStore) GetAsset(ctx context.Context, mediaID string) (*AssetMetada
 	return &meta, nil
 }
 
+func ownerKey(mediaID string) string {
+	return fmt.Sprintf("media:owner:%s", mediaID)
+}
+
+// SetOwner records who requested the upload. It never expires: it guards the video.
+func (s *RedisStore) SetOwner(ctx context.Context, mediaID, userID string) error {
+	return s.client.Set(ctx, ownerKey(mediaID), userID, 0).Err()
+}
+
+// GetOwner returns "" when no owner was recorded.
+func (s *RedisStore) GetOwner(ctx context.Context, mediaID string) (string, error) {
+	owner, err := s.client.Get(ctx, ownerKey(mediaID)).Result()
+	if err == redis.Nil {
+		return "", nil
+	}
+	return owner, err
+}
+
 func (s *RedisStore) SaveHeartbeat(ctx context.Context, hb WatchHeartbeat) error {
 	hb.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	data, err := json.Marshal(hb)

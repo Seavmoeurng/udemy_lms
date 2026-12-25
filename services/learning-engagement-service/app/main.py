@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.events import learning_rabbit
 from app.core.exceptions import ProblemException, register_exception_handlers
+from app.core.media_client import close_media_channel
 from app.core.redis_client import close_redis, ping_redis
 from app.db.session import engine, get_db
 from app.routers import engagement, learning
@@ -22,6 +23,7 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         await learning_rabbit.stop()
+        await close_media_channel()
         await close_redis()
         await engine.dispose()
 

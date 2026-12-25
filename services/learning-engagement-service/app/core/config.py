@@ -12,7 +12,6 @@ class Settings(BaseSettings):
     rabbitmq_url: str = "amqp://udemy_mq:udemy_mq_pass@rabbitmq:5672/"
     catalog_service_url: str = "http://catalog-service:8002"
     identity_service_url: str = "http://identity-service:8001"
-    media_http_url: str = "http://media-worker-service:8006"
     media_grpc_addr: str = "media-worker-service:8005"
     minio_endpoint: str = "http://minio:9000"
     minio_public_endpoint: str = "http://localhost:9000"

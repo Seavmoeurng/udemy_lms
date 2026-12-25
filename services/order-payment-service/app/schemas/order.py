@@ -83,11 +83,15 @@ class OrderResponse(BaseModel):
 class CheckoutResponse(BaseModel):
     order: OrderResponse
     stripe_checkout_url: str | None = None
-    mock_checkout_url: str
+    mock_checkout_url: str | None = None
 
 
 class PaymentCompletionResponse(BaseModel):
     order: OrderResponse
+    message: str
+
+
+class WebhookIgnoredResponse(BaseModel):
     message: str
 
 

@@ -59,7 +59,7 @@ func main() {
 		log.Fatalf("[%s] failed to listen on gRPC port %s: %v", serviceName, cfg.GRPCPort, err)
 	}
 
-	grpcServer := grpc.NewServer()
+	grpcServer := grpc.NewServer(grpc.UnaryInterceptor(grpcapi.RequireServiceToken(cfg.JWTAccessSecret)))
 	mediav1.RegisterMediaServiceServer(grpcServer, grpcapi.NewMediaServer(minioStorage, redisStore, hlsSigner))
 
 	healthServer := health.NewServer()

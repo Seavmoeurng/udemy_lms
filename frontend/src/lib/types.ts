@@ -161,7 +161,7 @@ export interface OrderResponse {
 export interface CheckoutResponse {
   order: OrderResponse;
   stripe_checkout_url: string | null;
-  mock_checkout_url: string;
+  mock_checkout_url: string | null;
 }
 
 export interface PaymentCompletionResponse {
@@ -218,6 +218,16 @@ export interface QuizPublicResponse {
   lecture_id: string;
   passing_score: number;
   questions: QuizQuestionPublic[];
+}
+
+export interface QuizQuestionWithAnswer extends QuizQuestionPublic {
+  correct_index: number;
+}
+
+export interface QuizEditorResponse {
+  lecture_id: string;
+  passing_score: number;
+  questions: QuizQuestionWithAnswer[];
 }
 
 export interface LearnLectureItem {

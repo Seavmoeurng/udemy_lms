@@ -19,7 +19,7 @@ from app.core.redis_client import (
     set_json,
 )
 from app.db.session import get_db
-from app.models.catalog import Category, Course, CourseLevel, CourseStatus, Section
+from app.models.catalog import Category, Course, CourseLevel, CourseStatus, Lecture, Section
 from app.schemas.catalog import (
     CategoryNode,
     CategorySummary,
@@ -27,6 +27,8 @@ from app.schemas.catalog import (
     CourseListItem,
     InstructorInfo,
     InternalCourseResponse,
+    InternalLectureOwnerResponse,
+    InternalMediaAccessResponse,
     LectureResponse,
     PaginatedCoursesResponse,
     SectionResponse,
@@ -282,6 +284,55 @@ async def get_course_by_slug(
     )
     await set_json(cache_key, detail.model_dump(mode="json"), COURSE_DETAIL_TTL_SECONDS)
     return detail
+
+
+@router.get("/internal/lectures/{lecture_id}/owner", response_model=InternalLectureOwnerResponse)
+async def get_internal_lecture_owner(
+    lecture_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> InternalLectureOwnerResponse:
+    stmt = (
+        select(Course.id, Course.instructor_id)
+        .join(Section, Section.course_id == Course.id)
+        .join(Lecture, Lecture.section_id == Section.id)
+        .where(Lecture.id == lecture_id)
+    )
+    row = (await db.execute(stmt)).one_or_none()
+    if row is None:
+        raise ProblemException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            title="Not Found",
+            detail=f"Lecture {lecture_id} was not found.",
+        )
+    return InternalLectureOwnerResponse(
+        lecture_id=lecture_id, course_id=row.id, instructor_id=row.instructor_id
+    )
+
+
+@router.get("/internal/media/{media_id}/access", response_model=InternalMediaAccessResponse)
+async def get_internal_media_access(
+    media_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> InternalMediaAccessResponse:
+    """Who may stream a media asset: everyone (published free preview) or its instructors."""
+    stmt = (
+        select(Course.instructor_id, Course.status, Lecture.is_free_preview)
+        .join(Section, Section.course_id == Course.id)
+        .join(Lecture, Lecture.section_id == Section.id)
+        .where(Lecture.media_id == media_id)
+    )
+    rows = (await db.execute(stmt)).all()
+    if not rows:
+        raise ProblemException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            title="Not Found",
+            detail=f"No lecture uses media {media_id}.",
+        )
+    return InternalMediaAccessResponse(
+        media_id=media_id,
+        is_public=any(r.is_free_preview and r.status == CourseStatus.PUB for r in rows),
+        instructor_ids=list({r.instructor_id for r in rows}),
+    )
 
 
 @router.get("/internal/courses/{course_id}", response_model=InternalCourseResponse)
